@@ -3,6 +3,7 @@ const {
     MarkdownRenderer,
     Modal,
     Plugin,
+    PluginSettingTab,
     Scope,
     Setting,
     TextFileView,
@@ -13,6 +14,9 @@ const {
 const ENCRYPTED_VIEW_TYPE = "encrypted-view";
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder();
+const DEFAULT_SETTINGS = {
+    showLineNumbers: true,
+};
 
 // --- DEBOUNCE UTILITY ---
 function debounce(func, delay) {
@@ -117,6 +121,29 @@ class PasswordModal extends Modal {
 
     onClose() {
         this.contentEl.empty();
+    }
+}
+
+class VaultEncryptorSettingTab extends PluginSettingTab {
+    constructor(app, plugin) {
+        super(app, plugin);
+        this.plugin = plugin;
+    }
+
+    display() {
+        const { containerEl } = this;
+        containerEl.empty();
+
+        new Setting(containerEl)
+            .setName("Show line numbers")
+            .setDesc("Show a synchronized line-number gutter in encrypted files while editing.")
+            .addToggle((toggle) => toggle
+                .setValue(this.plugin.settings.showLineNumbers)
+                .onChange(async (value) => {
+                    this.plugin.settings.showLineNumbers = value;
+                    await this.plugin.saveSettings();
+                    this.plugin.updateOpenViewLineNumbers();
+                }));
     }
 }
 
@@ -501,6 +528,14 @@ class EncryptedView extends TextFileView {
         this.addAction("search", "Find in encrypted file (Ctrl+F)", () => this.openSearch());
 
         this.editorShellEl = this.contentEl.createDiv({ cls: "encrypted-editor-shell" });
+        this.lineNumbersEl = this.editorShellEl.createDiv({
+            cls: "encrypted-line-numbers",
+            attr: { "aria-hidden": "true" },
+        });
+        this.editorMeasureEl = this.editorShellEl.createEl("pre", {
+            cls: "encrypted-editor-measure",
+            attr: { "aria-hidden": "true" },
+        });
         this.editorHighlightsEl = this.editorShellEl.createEl("pre", {
             cls: "encrypted-editor-highlights is-hidden",
             attr: { "aria-hidden": "true" },
@@ -526,6 +561,7 @@ class EncryptedView extends TextFileView {
         this.createSearchPanel();
 
         this.editor = new TextareaEditorAdapter(this.editorEl);
+        this.setLineNumbersVisible(this.plugin.settings.showLineNumbers);
         this.scope.register(["Mod"], "e", () => {
             this.toggleMode();
             return true;
@@ -537,7 +573,7 @@ class EncryptedView extends TextFileView {
 
         this.registerDomEvent(this.contentEl, "focusin", () => this.activateEditor());
         this.registerDomEvent(this.contentEl, "pointerdown", () => this.activateEditor());
-        this.registerDomEvent(this.editorEl, "scroll", () => this.syncEditorHighlightScroll());
+        this.registerDomEvent(this.editorEl, "scroll", () => this.syncEditorScrollOverlays());
         this.registerEvent(this.app.workspace.on("active-leaf-change", (leaf) => {
             if (leaf === this.leaf) this.activateEditor();
             else this.deactivateEditor();
@@ -553,8 +589,83 @@ class EncryptedView extends TextFileView {
 
         this.registerDomEvent(this.editorEl, "input", () => {
             this.debouncedSave();
+            this.scheduleLineNumberUpdate();
             if (!this.searchPanelEl.hasClass("is-hidden")) this.updateSearch();
         });
+
+        const ResizeObserverConstructor = this.editorEl.ownerDocument.defaultView.ResizeObserver;
+        if (ResizeObserverConstructor) {
+            this.editorResizeObserver = new ResizeObserverConstructor(
+                () => this.scheduleLineNumberUpdate()
+            );
+            this.editorResizeObserver.observe(this.editorShellEl);
+            this.register(() => this.editorResizeObserver.disconnect());
+        }
+    }
+
+    setLineNumbersVisible(show) {
+        if (!this.editorShellEl || !this.lineNumbersEl) return;
+        if (show) {
+            this.editorShellEl.addClass("show-line-numbers");
+            this.lineNumbersEl.removeClass("is-hidden");
+            this.scheduleLineNumberUpdate();
+        } else {
+            this.editorShellEl.removeClass("show-line-numbers");
+            this.lineNumbersEl.addClass("is-hidden");
+            this.lineNumbersEl.empty();
+            this.editorMeasureEl.empty();
+        }
+    }
+
+    scheduleLineNumberUpdate() {
+        if (!this.plugin.settings.showLineNumbers || !this.editorEl) return;
+        const ownerWindow = this.editorEl.ownerDocument.defaultView;
+        if (this.lineNumberFrame) ownerWindow.cancelAnimationFrame(this.lineNumberFrame);
+        this.lineNumberFrame = ownerWindow.requestAnimationFrame(() => {
+            this.lineNumberFrame = null;
+            this.renderLineNumbers();
+        });
+    }
+
+    renderLineNumbers() {
+        if (
+            !this.plugin.settings.showLineNumbers
+            || !this.lineNumbersEl
+            || this.editorShellEl.hasClass("is-hidden")
+        ) return;
+
+        const lines = this.editorEl.value.split("\n");
+        const ownerDocument = this.editorEl.ownerDocument;
+        const measureFragment = ownerDocument.createDocumentFragment();
+        const measureLines = [];
+
+        this.editorShellEl.style.setProperty(
+            "--encrypted-line-number-width",
+            `${Math.max(2, String(lines.length).length) + 2}ch`
+        );
+
+        for (const line of lines) {
+            const lineEl = ownerDocument.createElement("span");
+            lineEl.textContent = line || "\u200b";
+            measureFragment.append(lineEl);
+            measureLines.push(lineEl);
+        }
+        this.editorMeasureEl.replaceChildren(measureFragment);
+
+        const editorStyles = ownerDocument.defaultView.getComputedStyle(this.editorEl);
+        const fallbackLineHeight = parseFloat(editorStyles.lineHeight) || 24;
+        const numberFragment = ownerDocument.createDocumentFragment();
+        for (let index = 0; index < lines.length; index++) {
+            const numberEl = ownerDocument.createElement("span");
+            numberEl.textContent = String(index + 1);
+            numberEl.style.height = `${Math.max(
+                fallbackLineHeight,
+                measureLines[index].offsetHeight
+            )}px`;
+            numberFragment.append(numberEl);
+        }
+        this.lineNumbersEl.replaceChildren(numberFragment);
+        this.syncEditorScrollOverlays();
     }
 
     createSearchPanel() {
@@ -686,7 +797,7 @@ class EncryptedView extends TextFileView {
         this.editorHighlightsEl.replaceChildren(fragment);
         this.editorHighlightsEl.removeClass("is-hidden");
         this.editorShellEl.addClass("has-search-highlights");
-        this.syncEditorHighlightScroll();
+        this.syncEditorScrollOverlays();
         return matches;
     }
 
@@ -697,10 +808,14 @@ class EncryptedView extends TextFileView {
         this.editorShellEl.removeClass("has-search-highlights");
     }
 
-    syncEditorHighlightScroll() {
-        if (!this.editorHighlightsEl || this.editorHighlightsEl.hasClass("is-hidden")) return;
-        this.editorHighlightsEl.scrollTop = this.editorEl.scrollTop;
-        this.editorHighlightsEl.scrollLeft = this.editorEl.scrollLeft;
+    syncEditorScrollOverlays() {
+        if (this.lineNumbersEl && !this.lineNumbersEl.hasClass("is-hidden")) {
+            this.lineNumbersEl.scrollTop = this.editorEl.scrollTop;
+        }
+        if (this.editorHighlightsEl && !this.editorHighlightsEl.hasClass("is-hidden")) {
+            this.editorHighlightsEl.scrollTop = this.editorEl.scrollTop;
+            this.editorHighlightsEl.scrollLeft = this.editorEl.scrollLeft;
+        }
     }
 
     highlightPreviewMatches(query) {
@@ -796,7 +911,7 @@ class EncryptedView extends TextFileView {
         } else if (targetTop > this.editorEl.scrollTop + this.editorEl.clientHeight - margin) {
             this.editorEl.scrollTop = targetTop - this.editorEl.clientHeight + margin;
         }
-        this.syncEditorHighlightScroll();
+        this.syncEditorScrollOverlays();
     }
 
     updateSearchCount() {
@@ -821,6 +936,7 @@ class EncryptedView extends TextFileView {
             this.editorShellEl.removeClass("is-hidden");
             setIcon(this.modeActionEl, "book-open");
             this.modeActionEl.setAttr("aria-label", "Open reading view (Ctrl+E)");
+            this.scheduleLineNumberUpdate();
             this.editorEl.focus();
         }
         if (!this.searchPanelEl.hasClass("is-hidden")) this.updateSearch();
@@ -856,6 +972,7 @@ class EncryptedView extends TextFileView {
 
         if (!data.trim()) {
             this.editorEl.value = "";
+            this.scheduleLineNumberUpdate();
             if (this.plugin.sessionPassword) {
                 this.editorEl.disabled = false;
                 this.activateEditor();
@@ -866,6 +983,7 @@ class EncryptedView extends TextFileView {
                 new PasswordModal(this.app, (password) => {
                     this.plugin.sessionPassword = password;
                     this.editorEl.value = "";
+                    this.scheduleLineNumberUpdate();
                     this.editorEl.disabled = false;
                     this.activateEditor();
                     this.editorEl.focus();
@@ -880,6 +998,7 @@ class EncryptedView extends TextFileView {
         }
 
         this.editorEl.value = "Locked. Waiting for decryption key...";
+        this.scheduleLineNumberUpdate();
         this.editorEl.disabled = true;
         this.deactivateEditor();
 
@@ -892,11 +1011,13 @@ class EncryptedView extends TextFileView {
         try {
             const plaintext = await decryptText(data, password);
             this.editorEl.value = plaintext;
+            this.scheduleLineNumberUpdate();
             this.plugin.sessionPassword = password;
             this.editorEl.disabled = false;
             this.activateEditor();
         } catch (error) {
             this.editorEl.value = "ERROR: Decryption failed.";
+            this.scheduleLineNumberUpdate();
             this.editorEl.disabled = true;
             this.deactivateEditor();
         }
@@ -908,6 +1029,7 @@ class EncryptedView extends TextFileView {
 
     clear() {
         this.editorEl.value = "";
+        this.scheduleLineNumberUpdate();
         this.encryptedCache = "";
     }
 
@@ -924,6 +1046,9 @@ class EncryptedView extends TextFileView {
     }
 
     async onClose() {
+        if (this.lineNumberFrame) {
+            this.editorEl.ownerDocument.defaultView.cancelAnimationFrame(this.lineNumberFrame);
+        }
         this.deactivateEditor();
     }
 
@@ -933,6 +1058,8 @@ class EncryptedView extends TextFileView {
 module.exports = class VaultEncryptorPlugin extends Plugin {
     async onload() {
         this.sessionPassword = null;
+        await this.loadSettings();
+        this.addSettingTab(new VaultEncryptorSettingTab(this.app, this));
 
         this.registerView(
             ENCRYPTED_VIEW_TYPE,
@@ -981,6 +1108,20 @@ module.exports = class VaultEncryptorPlugin extends Plugin {
 
     onunload() {
         this.sessionPassword = null;
+    }
+
+    async loadSettings() {
+        this.settings = Object.assign({}, DEFAULT_SETTINGS, await this.loadData());
+    }
+
+    async saveSettings() {
+        await this.saveData(this.settings);
+    }
+
+    updateOpenViewLineNumbers() {
+        for (const leaf of this.app.workspace.getLeavesOfType(ENCRYPTED_VIEW_TYPE)) {
+            leaf.view.setLineNumbersVisible?.(this.settings.showLineNumbers);
+        }
     }
 
     getActiveEncryptedView() {

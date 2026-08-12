@@ -12,6 +12,7 @@
 }
 
 .encrypted-editor-shell {
+    --encrypted-line-number-width: 4ch;
     position: relative;
     flex: 1 1 auto;
     width: 100%;
@@ -24,7 +25,8 @@
 }
 
 .encrypted-editor,
-.encrypted-editor-highlights {
+.encrypted-editor-highlights,
+.encrypted-editor-measure {
     position: absolute;
     inset: 0;
     display: block;
@@ -41,6 +43,51 @@
     white-space: pre-wrap;
     overflow-wrap: break-word;
     scrollbar-gutter: stable;
+}
+
+.encrypted-editor-shell.show-line-numbers .encrypted-editor,
+.encrypted-editor-shell.show-line-numbers .encrypted-editor-highlights,
+.encrypted-editor-shell.show-line-numbers .encrypted-editor-measure {
+    padding-left: calc(var(--file-margins-x, 24px) + var(--encrypted-line-number-width));
+}
+
+.encrypted-line-numbers {
+    position: absolute;
+    z-index: 3;
+    top: 0;
+    bottom: 0;
+    left: var(--file-margins-x, 24px);
+    width: var(--encrypted-line-number-width);
+    padding-top: var(--file-margins-y, 24px);
+    padding-right: 1ch;
+    padding-bottom: var(--file-margins-y, 24px);
+    box-sizing: border-box;
+    overflow: hidden;
+    pointer-events: none;
+    visibility: visible !important;
+    opacity: 1 !important;
+    color: var(--text-muted) !important;
+    font-family: var(--font-monospace);
+    font-size: var(--font-text-size);
+    line-height: var(--line-height-normal);
+    text-align: right;
+    user-select: none;
+}
+
+.encrypted-line-numbers.is-hidden {
+    display: none;
+}
+
+.encrypted-line-numbers > span,
+.encrypted-editor-measure > span {
+    display: block;
+}
+
+.encrypted-editor-measure {
+    z-index: 0;
+    opacity: 0;
+    overflow-y: auto;
+    pointer-events: none;
 }
 
 .encrypted-editor {
@@ -157,4 +204,16 @@ mark.encrypted-search-highlight.is-active {
         width: 0;
         min-width: 0;
     }
+}
+
+/* Obsidian's phone header spacing is useful above native Markdown views, but
+   this custom view already sits below its header. Reserve that room at the end
+   instead, along with the bottom navigation bar. */
+body.is-phone .encrypted-preview > .markdown-preview-view {
+    padding-top: 0 !important;
+    padding-bottom: calc(
+        var(--file-margins-y, 24px)
+        + var(--view-top-spacing-markdown, 0px)
+        + max(var(--view-bottom-spacing, 0px), var(--navbar-height, 0px))
+    ) !important;
 }
