@@ -1,0 +1,9 @@
+{
+    "id": "obsidian-vault-encryptor",
+    "name": "Vault Encryptor",
+    "version": "1.0.0",
+    "minAppVersion": "0.15.0",
+    "description": "Encrypts files on disk and decrypts them in-memory using a master password.",
+    "author": "sehbeygi79",
+    "isDesktopOnly": false
+}
